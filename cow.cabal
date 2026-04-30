@@ -16,55 +16,24 @@ common warnings
     ghc-options: -Wall
 
 library
-    -- Import common warning flags.
     import:           warnings
-
-    -- Modules exported by the library.
     exposed-modules:  System.IO.Copy
-
-    -- Modules included in this library but not exported.
-    -- other-modules:
-
-    -- LANGUAGE extensions used by modules in this package.
-    -- other-extensions:
-
-    -- Other library packages from which modules are imported.
     build-depends:    base ^>=4.18.3.0,
-                      directory,
                       unix
-
-    -- Directories containing source files.
     hs-source-dirs:   src
-
-    -- Base language which the package is written in.
     default-language: Haskell2010
 
 test-suite cow-test
-    -- Import common warning flags.
     import:           warnings
-
-    -- Base language which the package is written in.
     default-language: Haskell2010
-
-    -- Modules included in this executable, other than Main.
-    -- other-modules:
-
-    -- LANGUAGE extensions used by modules in this package.
-    -- other-extensions:
-
-    -- The interface type and version of the test suite.
     type:             exitcode-stdio-1.0
-
-    -- Directories containing source files.
     hs-source-dirs:   test
-
-    -- The entrypoint to the test suite.
     main-is:          Main.hs
-
-    -- Test dependencies.
     build-depends:
         base ^>=4.18.3.0,
         cow,
         tasty,
         tasty-hunit,
         directory
+    if os(windows)
+      Build-Depends: Win32 >= 2.12

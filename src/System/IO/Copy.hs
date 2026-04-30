@@ -6,11 +6,11 @@ import System.IO (Handle, IOMode(..), openFile)
 import Foreign.C.Error (getErrno, eBADF, eFAULT, eNOTTY, eTXTBSY, eISDIR, eXDEV, eOPNOTSUPP, ePERM, eINVAL, Errno(..), errnoToIOError)
 import System.Posix.Types (Fd(..))
 import System.Posix.IO (handleToFd, closeFd)
-import System.Directory.Internal (copyHandleData)
 import Control.Exception (throwIO)
 import Foreign.Ptr (Ptr, nullPtr)
 
 #if defined(mingw32_HOST_OS)
+import System.Win32.File (copyFile)
 # if defined(i386_HOST_ARCH)
 #  define WINDOWS_CCONV stdcall
 # elif defined(x86_64_HOST_ARCH)
@@ -24,6 +24,7 @@ type CopyFallback = Bool
 -- | Copy data from one handle to the other hopefully using copy-on-write semantics, but fallback to generic copy if copy-on-write fails.
 copyHandle :: CopyFallback -> Handle -> Handle -> IO (Either CopyError ())
 copyHandle fallback source dest = do
+#if linux_HOST_OS
   sourceFd <- handleToFd source
   destFd <- handleToFd dest
   ret <- ficlone destFd sourceFd
@@ -47,16 +48,32 @@ copyHandle fallback source dest = do
       if errno `elem` [eBADF, eFAULT, eNOTTY, eTXTBSY, eISDIR, ePERM] then do
         cleanup
         pure (Left (convertError errno))
-      else do --EINVAL or EOPNOTSUPP or EXDEV
-        copy_file_range sourceFd destFd
-        cleanup
-        pure (Right ())
+      else do --EINVAL or EOPNOTSUPP or EXDEV, so perform fallback
+        result <- copy_file_range sourceFd destFd
+        if result < 0 then do
+          err <- getErrno
+          cleanup
+          pure (Left (FallbackCopyError err))
+        else do
+          cleanup
+          pure (Right ())
     else do
       cleanup
       pure (Left (convertError errno))
   else do
     cleanup
     pure (Right ())
+#elif darwin_HOST_OS
+  res <- clonefile source dest
+  if res < 0 then do
+    -- on darwin, there is no fallback- we just assume APFS as the filesystem
+    pure (Left (FallbackCopyError (Errno 0)))
+  else
+    pure (Right ())
+#elif mingw32_HOST_OS
+  -- on Windows, copyFile will use CoW where available which is only on ReFS
+  copyFile source dest
+#endif
 
 copyFile :: FilePath -> FilePath -> IO ()
 copyFile sourcePath destPath = do
@@ -74,7 +91,8 @@ copyFile sourcePath destPath = do
 data CopyError =
   CrossFSWriteError Errno |
   InvalidFileDescriptorError Errno |
-  NotSupportedError Errno
+  NotSupportedError Errno |
+  FallbackCopyError Errno
   deriving (Eq)
 
 instance Show CopyError where
@@ -83,6 +101,7 @@ instance Show CopyError where
       CrossFSWriteError (Errno errno) -> "CrossFSWriteError " <> show errno
       InvalidFileDescriptorError (Errno errno) -> "InvalidFileDescriptorError " <> show errno
       NotSupportedError (Errno errno) -> "NotSupportedError " <> show errno
+      FallbackCopyError (Errno errno) -> "FallbackCopyError " <> show errno
 
 errnoFromCopyError :: CopyError -> Errno
 errnoFromCopyError e =
@@ -90,13 +109,15 @@ errnoFromCopyError e =
     CrossFSWriteError e' -> e'
     InvalidFileDescriptorError e' -> e'
     NotSupportedError e' -> e'
+    FallbackCopyError e' -> e'
 
 copyFileOnlyIfCopyOnWrite :: FilePath -> FilePath -> IO (Either CopyError ())
 copyFileOnlyIfCopyOnWrite sourcePath destPath = do
   sourceHandle <- openFile sourcePath ReadMode 
   destHandle <- openFile destPath WriteMode 
   copyHandle False sourceHandle destHandle
-  
+
+#ifdef linux_HOST_OS
 -- LINUX ONLY
 -- FICLONE ioctl number. Common value for x86_64 Linux (from linux/fs.h):
 -- #define FICLONE        _IOW(0x94, 9, int)
@@ -117,8 +138,20 @@ ficlone (Fd fdDst) (Fd fdSrc) = do
   c_ioctl (fromIntegral fdDst) ficlone_ioctl arg
 
 foreign import ccall unsafe "copy_file_range"
-  c_copy_file_range :: CInt -> Ptr CULong -> CInt -> Ptr CULong -> CULong -> CUInt -> IO CULong
+  c_copy_file_range :: CInt -> Ptr CULong -> CInt -> Ptr CULong -> CULong -> CUInt -> IO CLong
 
-copy_file_range :: Fd -> Fd -> IO CULong
+copy_file_range :: Fd -> Fd -> IO CLong
 copy_file_range (Fd fdSource) (Fd fdDest) =
   c_copy_file_range (fromIntegral fdSource) nullPtr (fromIntegral fdDest) nullPtr maxBound 0
+
+#elif darwin_HOST_OS
+foreign import ccall unsafe "clonefile"
+  c_clonefile :: CString -> CString -> IO CInt
+
+clonefile :: FilePath -> FilePath -> IO CInt
+clonefile sourcePath destPath =
+  withCString sourcePath $ \cSourcePath ->
+    withCString destPath $ \cDestPath ->
+      c_clonefile cSourcePath cDestPath
+
+#endif
