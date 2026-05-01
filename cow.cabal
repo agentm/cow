@@ -10,7 +10,7 @@ author:             AgentM
 maintainer:         agentm@themactionfaction.com
 category:           System
 build-type:         Simple
-extra-doc-files:    CHANGELOG.md
+extra-doc-files:    CHANGELOG.md, README.markdown
 
 common warnings
     ghc-options: -Wall
