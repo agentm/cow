@@ -1,30 +1,39 @@
 {-# LANGUAGE CPP #-}
 -- Cross-platform copy-on-write file semantics.
-module System.IO.Copy where
-import Foreign.C.Types
-import System.IO (Handle, IOMode(..), openFile)
-import Foreign.C.Error (getErrno, eBADF, eFAULT, eNOTTY, eTXTBSY, eISDIR, eXDEV, eOPNOTSUPP, ePERM, eINVAL, Errno(..), errnoToIOError)
-import System.Posix.Types (Fd(..))
-import System.Posix.IO (handleToFd, closeFd)
-import Control.Exception (throwIO)
-import Foreign.Ptr (Ptr, nullPtr)
-
+module System.IO.Copy 
+  (copyFile
+#if linux_HOST_OS || darwin_HOST_OS
+   ,copyFileOnlyIfCopyOnWrite
+   ,CopyError(..)
+#endif
+  ) where
+import Foreign.C.Error (Errno(..))
 #if defined(mingw32_HOST_OS)
-import System.Win32.File (copyFile)
+-- WINDOWS
+import qualified System.Win32.File as Win32
 # if defined(i386_HOST_ARCH)
 #  define WINDOWS_CCONV stdcall
 # elif defined(x86_64_HOST_ARCH)
 #  define WINDOWS_CCONV ccall
 # endif
+#else
+-- LINUX
+import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.C.Types
+import System.IO (Handle, IOMode(..), openFile)
+import Control.Exception (throwIO)
+import System.Posix.Types (Fd(..))
+import System.Posix.IO (handleToFd, closeFd)
+import Foreign.C.Error (getErrno, eBADF, eFAULT, eNOTTY, eTXTBSY, eISDIR, eXDEV, eOPNOTSUPP, ePERM, eINVAL, errnoToIOError)
 #endif
 
+#if linux_HOST_OS
 -- | True if the function should fallback on non-copy-on-write semantics if copy-on-write is not possible.
 type CopyFallback = Bool
 
 -- | Copy data from one handle to the other hopefully using copy-on-write semantics, but fallback to generic copy if copy-on-write fails.
 copyHandle :: CopyFallback -> Handle -> Handle -> IO (Either CopyError ())
 copyHandle fallback source dest = do
-#if linux_HOST_OS
   sourceFd <- handleToFd source
   destFd <- handleToFd dest
   ret <- ficlone destFd sourceFd
@@ -71,22 +80,22 @@ copyHandle fallback source dest = do
   else
     pure (Right ())
 #elif mingw32_HOST_OS
-  -- on Windows, copyFile will use CoW where available which is only on ReFS
-  copyFile source dest
 #endif
 
 copyFile :: FilePath -> FilePath -> IO ()
 copyFile sourcePath destPath = do
-  -- call copyHandle on Linux  
+  -- call copyHandle on Linux and Darwin
+#if linux_HOST_OS || darwin_HOST_OS
   sourceHandle <- openFile sourcePath ReadMode 
   destHandle <- openFile destPath WriteMode 
   res <- copyHandle True sourceHandle destHandle
   case res of
     Left err -> throwIO $ errnoToIOError "copyFile (CoW)" (errnoFromCopyError err) Nothing Nothing
-
     Right () -> pure ()
-  -- call clonefile on Darwin
-  -- Windows apparently copies-on-write when available by default with Win32 CopyFile
+#else 
+  -- on Windows, copyFile will use CoW where available which is only on ReFS
+  Win32.copyFile sourcePath destPath False
+#endif
   
 data CopyError =
   CrossFSWriteError Errno |
@@ -103,6 +112,7 @@ instance Show CopyError where
       NotSupportedError (Errno errno) -> "NotSupportedError " <> show errno
       FallbackCopyError (Errno errno) -> "FallbackCopyError " <> show errno
 
+#if linux_HOST_OS || darwin_HOST_OS
 errnoFromCopyError :: CopyError -> Errno
 errnoFromCopyError e =
   case e of
@@ -116,6 +126,7 @@ copyFileOnlyIfCopyOnWrite sourcePath destPath = do
   sourceHandle <- openFile sourcePath ReadMode 
   destHandle <- openFile destPath WriteMode 
   copyHandle False sourceHandle destHandle
+#endif
 
 #ifdef linux_HOST_OS
 -- LINUX ONLY
